@@ -72,6 +72,9 @@ UEFI → shim(BOOTX64.EFI) → grubx64.efi（内嵌配置：search --file /linea
 5. 空分区直接 `make_f2fs` 格式化；已有文件系统且只是被放大，则 `resize.f2fs`/`resize2fs` 放大，不动数据；
 6. 以后每次启动都只是「找到了就用」，不会重复建、也不会重新格式化。
 
+分区设备节点按内核命名规则拼：`vda1`、`sda2`，但 `mmcblk0p3`、`nvme0n1p3` 这种名字以数字结尾的要加 `p`。
+分区已经存在但里面还是空的（头 4 KiB 全零）时，照样按首次建分区那样格式化，不会因为「分区存在」就跳过。
+
 只有收到「恢复出厂设置」请求（`misc.img` 里的 bootloader message `--wipe_data`/`--wipe_ab`）时才会重建 data；
 重建沿用原分区类型（已经是 ext4 的仍用 ext4，F2FS 或空分区则用 F2FS）。
 
@@ -96,6 +99,8 @@ UEFI → shim(BOOTX64.EFI) → grubx64.efi（内嵌配置：search --file /linea
     `/system/bin/linker64` —— 而它是指向 `/apex/com.android.runtime/bin/linker64` 的符号链接，`/apex` 要等 apexd 起来才挂得上。
     所以在 pc-init 阶段直接 `execv()` 会 `ENOENT`；改为用第一阶段 init 的 `/system/bin/bootstrap/linker64` 显式加载
     （`LD_LIBRARY_PATH=/system/lib64/bootstrap:/system/lib64`）。
+11. `scan_partitions()` / `partition_node()` 认得 `mmcblk0p1`、`nvme0n1p1` 这类 `pN` 命名；`partition_is_blank()`
+    在复用已有分区前先看它是不是空的，空的就补一次格式化（真机上第一次建 data 失败，就是这两处引起的）。
 
 ## pc-init 的工具链
 
@@ -138,6 +143,10 @@ pc-init: system /dev/vda2 (part), data /dev/vda3 (part), metadata lineage/metada
 ```
 
 之后 `apexd` 开始把 `/system/apex/*.capex` 解压到 `/data/apex/decompressed/`（首次启动很慢，TCG 下要十几分钟，每个 5–30 秒），再往下是 `servicemanager`、zygote。
+
+SD 卡（`mmcblk`）路径也实测过：q35 不支持 `if=sd`，用 `-device sdhci-pci -drive if=none,id=sd0,file=<disk>,format=raw -device sd-card,drive=sd0` 挂上去，
+把测试盘 `truncate` 到 9 GB 模拟富余的 U 盘，日志里能看到 `pc.data=auto: /dev/mmcblk0p3 formatted`、
+`made a 6403 MiB data partition /dev/mmcblk0p3`，然后 `system /dev/mmcblk0p2 (part), data /dev/mmcblk0p3 (part)` 正常进 Android。
 
 ## 已知限制
 

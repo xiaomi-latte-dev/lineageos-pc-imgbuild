@@ -2435,6 +2435,9 @@ static int scan_partitions(const char *disk, struct pc_part *out, int max)
 		if (e->d_name[0] == '.' || strncmp(e->d_name, disk, strlen(disk)))
 			continue;
 		const char *suffix = e->d_name + strlen(disk);
+		/* mmcblk / nvme 的分区名带个 p：mmcblk0p1、nvme0n1p1。 */
+		if (*suffix == 'p' && suffix[1] >= '0' && suffix[1] <= '9')
+			suffix++;
 		if (!*suffix || strspn(suffix, "0123456789") != strlen(suffix))
 			continue;
 		unsigned long long pno, start, size;
@@ -2460,6 +2463,14 @@ static int scan_partitions(const char *disk, struct pc_part *out, int max)
 	}
 	closedir(dir);
 	return count;
+}
+
+/* DISK 的第 PNO 个分区的设备节点：vda1、sda2，但 mmcblk0p1、nvme0n1p1（名字以数字结尾的要加 p）。 */
+static void partition_node(const char *disk, int pno, char *out, size_t len)
+{
+	size_t n = strlen(disk);
+	int digit = n && disk[n - 1] >= '0' && disk[n - 1] <= '9';
+	snprintf(out, len, digit ? "/dev/%sp%d" : "/dev/%s%d", disk, pno);
 }
 
 /* Android 的 /system/bin/<工具> 都是动态链接的，program interpreter 指向 /system/bin/linker64，
@@ -2562,7 +2573,7 @@ static int tell_kernel_partition(const char *disk, int pno, unsigned long long s
 		return -1;
 	}
 	close(fd);
-	snprintf(node, sizeof node, "/dev/%s%d", disk, pno);
+	partition_node(disk, pno, node, sizeof node);
 	for (int i = 0; i < 40 && access(node, F_OK); i++)
 		usleep(50000);
 	if (access(node, F_OK)) {
@@ -2570,6 +2581,23 @@ static int tell_kernel_partition(const char *disk, int pno, unsigned long long s
 		return -1;
 	}
 	return 0;
+}
+
+/* 分区头 4 KiB 全是零就当它是空的（没格式化过）。f2fs 的魔数在 1024、ext4 在 1080，
+ * 有文件系统的分区不可能前 4 KiB 全零。 */
+static int partition_is_blank(const char *dev)
+{
+	unsigned char sb[4096];
+	int fd = open(dev, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd >= 0 ? pread(fd, sb, sizeof sb, 0) : -1;
+	if (fd >= 0)
+		close(fd);
+	if (n <= 0)
+		return 0;
+	for (ssize_t i = 0; i < n; i++)
+		if (sb[i])
+			return 0;
+	return 1;
 }
 
 static int auto_setup_data(struct plan *p)
@@ -2635,6 +2663,10 @@ static int auto_setup_data(struct plan *p)
 		} else {
 			snprintf(p->data, sizeof p->data, "%s", parts[have].dev);
 			p->data_kind = "part";
+			/* 分区在、里面却是空的（上次没格式化成功，或被别的工具擦过）：补一次格式化，
+			 * 不然挂上去只会得到 "cannot mount ... Invalid argument"。 */
+			if (partition_is_blank(parts[have].dev))
+				return format_partition(parts[have].dev, "pc.data=auto");
 			return 0;
 		}
 	} else {
@@ -2673,7 +2705,7 @@ static int auto_setup_data(struct plan *p)
 		return -1;
 
 	char node[PATH_MAX];
-	snprintf(node, sizeof node, "/dev/%s%d", disk, pno);
+	partition_node(disk, pno, node, sizeof node);
 	/* 新分区是空的就格式化；构建时放过 256 MiB 占位的，就只是把文件系统放大，不碰里面的东西。 */
 	unsigned char sb[4096];
 	fd = open(node, O_RDONLY | O_CLOEXEC);
