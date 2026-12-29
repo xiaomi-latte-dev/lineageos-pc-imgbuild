@@ -2723,7 +2723,8 @@ static int auto_setup_data(struct plan *p)
 		/* 已有文件系统：放大它，不重新格式化，免得毁掉上一次启动写进去的东西。 */
 		int is_f2fs = n == (ssize_t)sizeof sb && sb[1024] == 0x10 && sb[1025] == 0x20 &&
 			      sb[1026] == 0xf5 && sb[1027] == 0xf2;
-		const char *resize_f2fs[] = { "/system/bin/resize.f2fs", node, NULL };
+		/* -F：这是「实验性」操作，不给 -F 它会停在 "Do you want to continue? [y/n]" 等人输入。 */
+		const char *resize_f2fs[] = { "/system/bin/resize.f2fs", "-F", node, NULL };
 		const char *resize_ext4[] = { "/system/bin/resize2fs", node, NULL };
 		if (run_android(is_f2fs ? resize_f2fs : resize_ext4, NULL, 0)) {
 			say("pc.data=auto: cannot enlarge the file system on %s", node);
